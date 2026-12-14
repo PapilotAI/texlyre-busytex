@@ -73,6 +73,7 @@ async function compile(request: CompileRequest) {
                 }
             });
             await runner.initialize();
+            if (active !== request) return;
         }
 
         progress('compile', `Running ${engine}`);
@@ -83,6 +84,7 @@ async function compile(request: CompileRequest) {
                 path, content: typeof content === 'string' ? content : new Uint8Array(content)
             }))
         });
+        if (active !== request) return;
         const result = {
             type: 'result', id, success, log, exitCode,
             pdf: pdf ? buffer(pdf) : undefined,

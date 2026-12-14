@@ -12,10 +12,14 @@ function dataFileName(packageJsUrl: string): string {
 }
 
 export async function ensureCacheVersion(): Promise<void> {
-    if (typeof localStorage === 'undefined') return;
-    if (localStorage.getItem(CACHE_VERSION_KEY) === PACKAGE_VERSION) return;
-    await clearAllPackageCache();
-    localStorage.setItem(CACHE_VERSION_KEY, PACKAGE_VERSION);
+    try {
+        if (typeof localStorage === 'undefined') return;
+        if (localStorage.getItem(CACHE_VERSION_KEY) === PACKAGE_VERSION) return;
+        await clearAllPackageCache();
+        localStorage.setItem(CACHE_VERSION_KEY, PACKAGE_VERSION);
+    } catch {
+        // Cache versioning is optional when browser storage is blocked or full.
+    }
 }
 
 async function openEmCache(): Promise<IDBDatabase | null> {

@@ -12,7 +12,8 @@ function parseDownloadProgress(message: string): DownloadProgress | null {
     if (!match) return null;
     const loaded = Number(match[1]);
     const total = Number(match[2]);
-    return { loaded, total, percent: total > 0 ? Math.round((loaded / total) * 100) : 0 };
+    const percent = total > 0 ? Math.round((loaded / total) * 100) : 0;
+    return { loaded, total, percent: Math.min(100, Math.max(0, percent)) };
 }
 
 function delay(ms: number): Promise<void> {
@@ -258,19 +259,18 @@ export class BusyTexRunner {
         shellEscape: boolean = false,
         shellHandlerScripts: string[] = []
     ): Promise<CompileResult> {
+        const worker = this.worker;
+        if (!worker) throw new Error('Worker not initialized');
+
         const { signal } = this.lifetime;
         let timeout: ReturnType<typeof setTimeout>;
+        let onMessageError: () => void;
         return new Promise<CompileResult>((resolve, reject) => {
-            if (!this.worker) {
-                reject(new Error('Worker not initialized'));
-                return;
-            }
-
             signal.onabort = () => reject(signal.reason);
             timeout = setTimeout(() => reject(new Error('Compilation timeout')), 180000);
 
             const startCompile = () => {
-                this.worker!.postMessage({
+                worker.postMessage({
                     files,
                     main_tex_path: mainTexPath,
                     bibtex,
@@ -288,7 +288,13 @@ export class BusyTexRunner {
             let loadedHandlerScripts = 0;
             const expectedHandlerScripts = shellHandlerScripts.length;
 
-            this.worker.onmessage = ({ data }) => {
+            worker.onerror = error => {
+                error.preventDefault();
+                reject(new Error('BusyTeX worker failed during compilation'));
+            };
+            onMessageError = () => reject(new Error('Failed to deserialize BusyTeX worker message'));
+            worker.addEventListener('messageerror', onMessageError);
+            worker.onmessage = ({ data }) => {
                 if (data.print) {
                     this.logger.debug(data.print);
                     this.reportDownloadProgress(data.print);
@@ -313,7 +319,7 @@ export class BusyTexRunner {
 
             if (expectedHandlerScripts > 0) {
                 for (const script of shellHandlerScripts) {
-                    this.worker.postMessage({ load_shell_handler_script: script });
+                    worker.postMessage({ load_shell_handler_script: script });
                 }
             } else {
                 startCompile();
@@ -321,6 +327,9 @@ export class BusyTexRunner {
         }).finally(() => {
             clearTimeout(timeout);
             signal.onabort = null;
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.removeEventListener('messageerror', onMessageError);
         });
     }
 

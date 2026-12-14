@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 
-test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 }, async t => {
+async function openEmbed(t) {
     const server = createServer((req, res) => {
         if (req.url === '/') {
             res.setHeader('Content-Type', 'text/html');
@@ -32,11 +32,13 @@ test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 },
 
     const compile = (id, input, cancelAt) => page.evaluate(({ id, input, cancelAt }) => new Promise(resolve => {
         const phases = new Set();
+        const downloads = [];
         const send = message => frames[0].postMessage(message, '*');
         window.onmessage = async ({ data }) => {
             if (data.id !== id) return;
             if (data.type === 'progress') {
                 phases.add(data.phase);
+                if (data.phase === 'download') downloads.push(data.percent);
                 if (data.phase === cancelAt) send({ type: 'cancel', id });
                 return;
             }
@@ -44,7 +46,7 @@ test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 },
             if (pdf) window.figure = pdf;
             const sync = synctex && new Blob([synctex]).stream().pipeThrough(new DecompressionStream('gzip'));
             resolve({
-                ...result, phases: [...phases],
+                ...result, phases: [...phases], downloads,
                 header: pdf && new TextDecoder().decode(pdf.slice(0, 5)),
                 sync: sync && await new Response(sync).text()
             });
@@ -56,7 +58,13 @@ test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 },
         send({ type: 'compile', id, input, additionalFiles });
     }), { id, input, cancelAt });
 
-    const doc = body => String.raw`\documentclass{article}\usepackage{graphicx}\begin{document}${body}\end{document}`;
+    return { compile, frame: page.frames()[1] };
+}
+
+const doc = body => String.raw`\documentclass{article}\usepackage{graphicx}\begin{document}${body}\end{document}`;
+
+test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 }, async t => {
+    const { compile } = await openEmbed(t);
     const first = await compile('first', doc('Hello'));
     assert.equal(first.success, true, first.error || first.log);
     assert.deepEqual(first.phases, ['init', 'download', 'compile']);
@@ -81,3 +89,45 @@ test('compile, reuse and cancel in a cross-origin iframe', { timeout: 120_000 },
     const recovered = await compile('recovered', doc('Recovered'));
     assert.equal(recovered.header, '%PDF-', recovered.error || recovered.log);
 });
+
+for (const [method, name] of [
+    ['getItem', 'SecurityError'],
+    ['setItem', 'QuotaExceededError'],
+    ['deleteDatabase', 'SecurityError']
+]) {
+    test(`compile when ${method} throws ${name}`, { timeout: 60_000 }, async t => {
+        const { compile, frame } = await openEmbed(t);
+        await frame.evaluate(({ method, name }) => {
+            const prototype = method === 'deleteDatabase' ? IDBFactory.prototype : Storage.prototype;
+            prototype[method] = () => { throw new DOMException('Storage unavailable', name); };
+        }, { method, name });
+        const result = await compile(method, doc('No cache'));
+        assert.equal(result.header, '%PDF-', result.error || result.log);
+    });
+}
+
+for (const event of ['error', 'messageerror']) {
+    test(`clamp progress and reject a worker ${event} promptly`, { timeout: 60_000 }, async t => {
+        const { compile, frame } = await openEmbed(t);
+        await frame.evaluate(event => {
+            const postMessage = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function (message) {
+                if (!message.main_tex_path) return postMessage.call(this, message);
+                Worker.prototype.postMessage = postMessage;
+                for (const loaded of [50, 124]) {
+                    this.dispatchEvent(new MessageEvent('message', { data: { print: `Downloading data... (${loaded}/100)` } }));
+                }
+                this.dispatchEvent(event === 'error' ? new ErrorEvent(event) : new MessageEvent(event));
+                // The error must settle the compile before a late reply can win.
+                this.dispatchEvent(new MessageEvent('message', { data: { exception: 'Late reply' } }));
+            };
+        }, event);
+        const result = await compile(event, doc('Crash'));
+        assert.equal(result.success, false);
+        assert.match(result.error, /worker/i);
+        assert.deepEqual(result.downloads.slice(-2), [50, 100]);
+        assert.ok(result.downloads.every(percent => percent >= 0 && percent <= 100));
+        const recovered = await compile('retry', doc('Recovered'));
+        assert.equal(recovered.header, '%PDF-', recovered.error || recovered.log);
+    });
+}
