@@ -38,6 +38,12 @@ jobs:
         working-directory: ./example/github-pages-example
         run: npm run build
 
+      - name: Test the compiler bridge in Chromium
+        working-directory: ./example/github-pages-example
+        run: |
+          npx playwright install --only-shell chromium
+          npm test
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

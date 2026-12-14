@@ -7,6 +7,26 @@ Run LaTeX compilation directly in your browser using WebAssembly. Supports [TeX 
 
 [Live Demo](https://texlyre.github.io/texlyre-busytex/) | [TeX Live-on-demand & Build](https://github.com/TeXlyre/texlyre-busytex-build)
 
+## Papilot iframe compiler
+
+This [PapilotAI fork](https://github.com/PapilotAI/texlyre-busytex) of [TeXlyre BusyTeX](https://github.com/TeXlyre/texlyre-busytex) by Fares Abawi adds a [headless compiler page](https://papilotai.github.io/texlyre-busytex/embed.html) alongside the [standalone demo](https://papilotai.github.io/texlyre-busytex/). Both use the upstream release assets and retain the AGPL-3.0-or-later license.
+
+Load the compiler in an iframe. Listen for messages from its `contentWindow` and check the iframe origin. After `{ type: 'ready' }`, send one job at a time with `postMessage`. The [request types](example/github-pages-example/src/embed.ts) describe the options.
+
+```js
+iframe.contentWindow.postMessage({
+  type: 'compile', id: 'paper', input: source,
+  additionalFiles: [{ path: 'assets/figure.pdf', content: pdfBuffer }]
+}, 'https://papilotai.github.io');
+```
+
+- The defaults are `pdflatex`, `pdftex` mode and the `recommended` collection. For XeLaTeX or LuaLaTeX use the matching mode (`xetex` or `luahbtex`) or `combined`. The release uses one WASM binary for all modes.
+- Each job receives `progress` messages with its `id`, `phase` (`init`, `download` or `compile`), `message` and optional `percent`. Reusing the same mode and preload skips initialization.
+- A `result` includes `id`, `success`, `log`, `exitCode` and, when available, transferable `pdf` and gzipped `synctex` buffers. TeX diagnostics are in `log`. Bridge failures include `error` and exit code -1.
+- Send `{ type: 'cancel', id: 'paper' }` to terminate that job or omit the ID to cancel the current job. The result has `cancelled: true`, `success: false`, an empty log and exit code -1. The next job starts a new worker.
+
+To run the browser test, run `npm ci && npm run build` at the root and again in `example/github-pages-example`. In the example directory run `npx playwright install --only-shell chromium` and `npm test`.
+
 ## Features
 
 - **XeLaTeX**: Compile with XeTeX engine + bibtex8 + dvipdfmx
@@ -244,7 +264,7 @@ constructor(config?: BusyTexConfig)
 
 - `busytexBasePath`: Path to BusyTeX assets (default: `'/core/busytex'`)
 - `verbose`: Enable verbose logging (default: `false`)
-- `engineMode`: Engine bundle mode: `'combined'`, `'pdftex'`, `'xetex'`, or `'luahbtex'` (default: `'combined'`)
+- `engineMode`: Allowed engine mode: `'combined'`, `'pdftex'`, `'xetex'`, or `'luahbtex'` (default: `'combined'`)
 - `preloadDataPackages`: Data packages to preload during initialization (default: `[]`. At least one is required)
 - `catalogDataPackages`: Data packages available for later loading (default: `[]`)
 

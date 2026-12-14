@@ -24,6 +24,7 @@ export class BusyTexRunner {
     private logger: Logger;
     private initialized: boolean = false;
     private worker: Worker | null = null;
+    private lifetime = new AbortController();
     private busytexPipeline: any = null;
 
     constructor(config: BusyTexConfig = {}) {
@@ -43,6 +44,7 @@ export class BusyTexRunner {
     async initialize(useWorker: boolean = true): Promise<void> {
         if (this.initialized) return;
 
+        const { signal } = this.lifetime;
         await ensureCacheVersion();
         this.logger.info('Initializing BusyTeX...');
 
@@ -50,6 +52,7 @@ export class BusyTexRunner {
         let lastError: unknown;
 
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            signal.throwIfAborted();
             try {
                 if (useWorker) {
                     await this.initializeWorker();
@@ -60,8 +63,9 @@ export class BusyTexRunner {
                 this.logger.info('BusyTeX initialized successfully');
                 return;
             } catch (error) {
+                signal.throwIfAborted();
                 lastError = error;
-                this.terminate();
+                this.stopEngine();
                 if (attempt === maxAttempts) break;
 
                 await this.clearPreloadDataPackageCache();
@@ -88,12 +92,17 @@ export class BusyTexRunner {
             const workerPath = `${this.config.busytexBasePath}/busytex_worker.js`;
             this.worker = new Worker(workerPath);
 
+            const { signal } = this.lifetime;
+            const abort = () => settle(() => reject(signal.reason));
+            signal.addEventListener('abort', abort);
+
             let settled = false;
             let timeout: ReturnType<typeof setTimeout>;
 
             const settle = (callback: () => void): void => {
                 if (settled) return;
                 settled = true;
+                signal.removeEventListener('abort', abort);
                 clearTimeout(timeout);
                 callback();
             };
@@ -127,9 +136,7 @@ export class BusyTexRunner {
                 settle(() => reject(new Error('BusyTeX worker failed to initialize')));
             };
 
-            const { jsFile, wasmFile } = this.getEngineAssetNames();
-            const busytexJs = `${this.config.busytexBasePath}/${jsFile}`;
-            const busytexWasm = `${this.config.busytexBasePath}/${wasmFile}`;
+            const { busytexJs, busytexWasm } = this.getEngineAssetPaths();
             const { biberJs, biberWasm, biberData } = this.getBiberAssetPaths();
 
             this.worker.postMessage({
@@ -163,9 +170,7 @@ export class BusyTexRunner {
         }
 
         const BusytexPipeline = (window as any).BusytexPipeline;
-        const { jsFile, wasmFile } = this.getEngineAssetNames();
-        const busytexJs = `${this.config.busytexBasePath}/${jsFile}`;
-        const busytexWasm = `${this.config.busytexBasePath}/${wasmFile}`;
+        const { busytexJs, busytexWasm } = this.getEngineAssetPaths();
         const { biberJs, biberWasm, biberData } = this.getBiberAssetPaths();
 
         this.busytexPipeline = new BusytexPipeline(
@@ -197,12 +202,10 @@ export class BusyTexRunner {
         return { biberJs: `${base}/biber.js`, biberWasm: `${base}/biber.wasm`, biberData: `${base}/biber.data` };
     }
 
-    private getEngineAssetNames(): { jsFile: string; wasmFile: string } {
-        const mode = this.config.engineMode;
-        if (mode === 'combined') {
-            return { jsFile: 'busytex.js', wasmFile: 'busytex.wasm' };
-        }
-        return { jsFile: `${mode}.js`, wasmFile: `${mode}.wasm` };
+    private getEngineAssetPaths() {
+        // The release ships one binary for all drivers. BaseTool enforces engineMode.
+        const base = this.config.busytexBasePath;
+        return { busytexJs: `${base}/busytex.js`, busytexWasm: `${base}/busytex.wasm` };
     }
 
     private convertFilesToBusyTexFormat(files: FileInput[]): any[] {
@@ -255,15 +258,16 @@ export class BusyTexRunner {
         shellEscape: boolean = false,
         shellHandlerScripts: string[] = []
     ): Promise<CompileResult> {
-        return new Promise((resolve, reject) => {
+        const { signal } = this.lifetime;
+        let timeout: ReturnType<typeof setTimeout>;
+        return new Promise<CompileResult>((resolve, reject) => {
             if (!this.worker) {
                 reject(new Error('Worker not initialized'));
                 return;
             }
 
-            const timeout = setTimeout(() => {
-                reject(new Error('Compilation timeout'));
-            }, 180000);
+            signal.onabort = () => reject(signal.reason);
+            timeout = setTimeout(() => reject(new Error('Compilation timeout')), 180000);
 
             const startCompile = () => {
                 this.worker!.postMessage({
@@ -294,7 +298,6 @@ export class BusyTexRunner {
                         startCompile();
                     }
                 } else if (data.pdf !== undefined) {
-                    clearTimeout(timeout);
                     resolve({
                         success: data.exit_code === 0,
                         pdf: data.pdf,
@@ -304,7 +307,6 @@ export class BusyTexRunner {
                         logs: data.logs
                     });
                 } else if (data.exception) {
-                    clearTimeout(timeout);
                     reject(new Error(data.exception));
                 }
             };
@@ -316,6 +318,9 @@ export class BusyTexRunner {
             } else {
                 startCompile();
             }
+        }).finally(() => {
+            clearTimeout(timeout);
+            signal.onabort = null;
         });
     }
 
@@ -412,6 +417,12 @@ export class BusyTexRunner {
     }
 
     terminate(): void {
+        this.lifetime.abort();
+        this.lifetime = new AbortController();
+        this.stopEngine();
+    }
+
+    private stopEngine(): void {
         if (this.worker) {
             this.worker.terminate();
             this.worker = null;

@@ -9,6 +9,7 @@ module.exports = (env, argv) => {
     return {
         entry: {
             bundle: './src/index.ts',
+            embed: './src/embed.ts',
             'shell-handlers/highlight-handler': './src/shell-handlers/highlight-handler.ts'
         },
         output: {
@@ -57,6 +58,11 @@ module.exports = (env, argv) => {
                 templateParameters: {
                     basePath: basePath
                 }
+            }),
+            new HtmlWebpackPlugin({
+                template: './src/embed.html',
+                filename: 'embed.html',
+                chunks: ['embed']
             }),
             new CopyPlugin({
                 patterns: [

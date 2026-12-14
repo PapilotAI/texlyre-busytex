@@ -9,7 +9,7 @@
         "type": "git",
         "url": "https://github.com/TeXlyre/texlyre-busytex.git"
     },
-    "homepage": "https://texlyre.github.io/texlyre-busytex/",
+    "homepage": "https://papilotai.github.io/texlyre-busytex/",
     "private": true,
     "engines": {
         "node": ">=22.15.0"
@@ -17,7 +17,8 @@
     "scripts": {
         "prebuild": "node ../../scripts/download-assets.cjs ../../public/core",
         "start": "webpack serve --mode development",
-        "build": "webpack --mode production"
+        "build": "webpack --mode production",
+        "test": "tsc --noEmit && node --test embed.test.mjs"
     },
     "overrides": {
         "uuid": "^11.1.1"
@@ -39,6 +40,7 @@
         "copy-webpack-plugin": "^14.0.0",
         "css-loader": "^7.1.5",
         "html-webpack-plugin": "^5.6.8",
+        "playwright": "1.64.1",
         "style-loader": "^4.0.0",
         "ts-loader": "^9.6.2",
         "typescript": "^6.0.3",
