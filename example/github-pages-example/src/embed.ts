@@ -31,8 +31,8 @@ let initializing: { key: string; promise: Promise<void> } | undefined;
 let lastDownloadPercent = -1;
 let active: CompileRequest | undefined;
 
-function progress(phase: 'init' | 'download' | 'compile', message: string, percent?: number) {
-    if (active) window.parent.postMessage({ type: 'progress', id: active.id, phase, message, percent }, '*');
+function progress(phase: 'init' | 'download' | 'compile' | 'ready', message: string, percent?: number) {
+    window.parent.postMessage({ type: 'progress', id: active?.id ?? 'warmup', phase, message, percent }, '*');
 }
 
 function fail(id: string, details: { error: string } | { cancelled: true }) {
@@ -83,8 +83,15 @@ async function ensureRunner(engineMode: EngineMode, preload: CollectionId[]) {
     });
     runner = next;
     const promise = next.initialize().then(
-        () => { if (initializing?.promise === promise) initializing = undefined; },
-        error => { if (runner === next) reset(); throw error; }
+        () => {
+            if (initializing?.promise === promise) initializing = undefined;
+            if (!active) progress('ready', 'Ready');
+        },
+        error => {
+            if (runner === next) reset();
+            if (!active) progress('ready', '');
+            throw error;
+        }
     );
     initializing = { key, promise };
     await promise;
