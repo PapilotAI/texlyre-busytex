@@ -18,9 +18,17 @@ interface CompileRequest {
     rerun?: boolean;
 }
 
-type Request = CompileRequest | { type: 'cancel'; id?: string };
+interface WarmupRequest {
+    type: 'warmup';
+    engineMode?: EngineMode;
+    preload?: CollectionId[];
+}
+
+type Request = CompileRequest | WarmupRequest | { type: 'cancel'; id?: string };
 
 let runner: BusyTexRunner | undefined;
+let initializing: { key: string; promise: Promise<void> } | undefined;
+let lastDownloadPercent = -1;
 let active: CompileRequest | undefined;
 
 function progress(phase: 'init' | 'download' | 'compile', message: string, percent?: number) {
@@ -34,6 +42,8 @@ function fail(id: string, details: { error: string } | { cancelled: true }) {
 function reset() {
     runner?.terminate();
     runner = undefined;
+    initializing = undefined;
+    lastDownloadPercent = -1;
 }
 
 function buffer(bytes: Uint8Array): ArrayBuffer {
@@ -41,6 +51,43 @@ function buffer(bytes: Uint8Array): ArrayBuffer {
         return bytes.buffer;
     }
     return bytes.slice().buffer;
+}
+
+async function ensureRunner(engineMode: EngineMode, preload: CollectionId[]) {
+    const preloadDataPackages = resolvePreload(busytexBasePath, preload);
+    const key = `${engineMode}:${preloadDataPackages.join()}`;
+    const config = runner?.getConfig();
+    if (config && (config.engineMode !== engineMode ||
+        config.preloadDataPackages.join() !== preloadDataPackages.join())) {
+        reset();
+    }
+    if (initializing?.key === key) {
+        if (lastDownloadPercent >= 0) progress('download', 'Downloading TeX packages', lastDownloadPercent);
+        else progress('init', 'Initializing BusyTeX');
+        await initializing.promise;
+        return;
+    }
+    if (runner) return;
+
+    progress('init', 'Initializing BusyTeX');
+    lastDownloadPercent = -1;
+    const next = new BusyTexRunner({
+        busytexBasePath,
+        engineMode,
+        preloadDataPackages,
+        onDownloadProgress: ({ percent }) => {
+            if (percent === lastDownloadPercent) return;
+            lastDownloadPercent = percent;
+            progress('download', 'Downloading TeX packages', percent);
+        }
+    });
+    runner = next;
+    const promise = next.initialize().then(
+        () => { if (initializing?.promise === promise) initializing = undefined; },
+        error => { if (runner === next) reset(); throw error; }
+    );
+    initializing = { key, promise };
+    await promise;
 }
 
 async function compile(request: CompileRequest) {
@@ -53,28 +100,8 @@ async function compile(request: CompileRequest) {
 
     active = request;
     try {
-        const preloadDataPackages = resolvePreload(busytexBasePath, preload);
-        const config = runner?.getConfig();
-        if (config && (config.engineMode !== engineMode ||
-            config.preloadDataPackages.join() !== preloadDataPackages.join())) {
-            reset();
-        }
-        if (!runner) {
-            progress('init', 'Initializing BusyTeX');
-            let lastPercent = -1;
-            runner = new BusyTexRunner({
-                busytexBasePath,
-                engineMode,
-                preloadDataPackages,
-                onDownloadProgress: ({ percent }) => {
-                    if (percent === lastPercent) return;
-                    lastPercent = percent;
-                    progress('download', 'Downloading TeX packages', percent);
-                }
-            });
-            await runner.initialize();
-            if (active !== request) return;
-        }
+        await ensureRunner(engineMode, preload);
+        if (active !== request || !runner) return;
 
         progress('compile', `Running ${engine}`);
         const tool = new engines[engine](runner);
@@ -103,7 +130,9 @@ async function compile(request: CompileRequest) {
 
 window.addEventListener('message', ({ source, data }: MessageEvent<Request>) => {
     if (source !== window.parent) return;
-    if (data?.type === 'compile') {
+    if (data?.type === 'warmup' && !active && !runner && !initializing) {
+        void ensureRunner(data.engineMode ?? 'pdftex', data.preload ?? ['recommended']).catch(() => {});
+    } else if (data?.type === 'compile') {
         void compile(data);
     } else if (data?.type === 'cancel' && active && (data.id === undefined || data.id === active.id)) {
         fail(active.id, { cancelled: true });

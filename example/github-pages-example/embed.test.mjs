@@ -131,3 +131,15 @@ for (const event of ['error', 'messageerror']) {
         assert.equal(recovered.header, '%PDF-', recovered.error || recovered.log);
     });
 }
+
+test('warmup shares initialization with a compile sent mid-download', { timeout: 60_000 }, async t => {
+    const { frame, compile } = await openEmbed(t);
+    await frame.page().evaluate(() => {
+        document.querySelector('iframe').contentWindow.postMessage({ type: 'warmup' }, '*');
+    });
+    const result = await compile('joined', doc('Joined warmup'));
+    assert.equal(result.header, '%PDF-', result.error || result.log);
+    const second = await compile('after-warmup', doc('After warmup'));
+    assert.equal(second.header, '%PDF-', second.error || second.log);
+    assert.deepEqual(second.phases, ['compile']);
+});
